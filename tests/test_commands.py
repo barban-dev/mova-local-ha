@@ -350,6 +350,30 @@ def clean(*selects):
                                                                   separators=(",", ":"))}]})
 
 
+def test_set_cleanset_sends_a_customeclean_map_edit(tmp_path):
+    async def body(robot, cmd):
+        cmd.send_command(b'{"command":"set_cleanset","cleanset":[[4,2,2,3],[9,0,1,1,0,33,0]]}')
+        await settle(cmd)
+        assert robot.calls == [("action", {"siid": 6, "aiid": 2, "in": [
+            {"piid": 4, "value": '{"customeClean":[[4,2,2,3],[9,0,1,1,0,33,0]]}'}]})]
+    drive(tmp_path, {}, body)
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"command":"set_cleanset"}',                     # missing cleanset
+    b'{"command":"set_cleanset","cleanset":[]}',       # empty
+    b'{"command":"set_cleanset","cleanset":[[4,2,2]]}',  # element too short
+    b'{"command":"set_cleanset","cleanset":[[4,2,2,"x"]]}',  # non-int
+    b'{"command":"set_cleanset","cleanset":[[4,2,2,3]],"x":1}',  # extra key
+])
+def test_set_cleanset_refused(tmp_path, payload):
+    async def body(robot, cmd):
+        cmd.send_command(payload)
+        await settle(cmd)
+        assert robot.calls == []
+    drive(tmp_path, {}, body)
+
+
 def test_clean_segment_two_rooms_repeats_two(tmp_path):
     async def body(robot, cmd):
         cmd.send_command(json.dumps({"command": "clean_segment", "segments": [3, 5], "repeats": 2}).encode())

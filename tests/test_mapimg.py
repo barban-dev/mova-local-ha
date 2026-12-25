@@ -401,6 +401,20 @@ def test_camera_vacuum_and_sensor_attributes():
     assert mapimg.current_room_sensor(m, None, on_dock=False) == (None, None)
 
 
+def test_cleanset_per_room_settings():
+    tail = {"seg_inf": seg_inf_default(),
+            "cleanset": '{"4":[2,2,3,1,1,546,1],"9":[0,1,1,2,0,33,0]}'}
+    m = mapimg.build(make_frame("A", tail=tail), "A")
+    a = m.rooms[str(A_ID)]  # A_ID = 4
+    assert a["clean_set"] == [2, 2, 3, 1, 1, 546, 1]
+    assert a["clean_mode"] == "strong" and a["water_mode"] == "moist" and a["clean_times"] == 3
+    assert a["clean_type"] == "mopping" and a["mop_temperature"] == "warm"
+    b = m.rooms[str(B_ID)]  # B_ID = 9
+    assert b["clean_mode"] == "quiet" and b["clean_type"] == "sweeping_and_mopping"
+    # A map whose frame carries no cleanset leaves the fields absent.
+    assert "clean_set" not in mapimg.build(make_frame("A"), "A").rooms[str(A_ID)]
+
+
 def test_path_attribute_prefers_live_then_saved():
     # The saved-map snapshot of the cleaning path comes from the frame tail's `tr`.
     m = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(), "tr": "M5,5L1,1"}), "A")

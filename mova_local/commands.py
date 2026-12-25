@@ -192,6 +192,8 @@ class Commands:
         name, params = parsed
         if name == "clean_segment":
             self._clean_segment(params)
+        elif name == "set_cleanset":
+            self._set_cleanset(params)
         elif name == "remote_control_move_step":
             self._remote_step(params)
         elif name == "request_map" and not params:
@@ -245,6 +247,21 @@ class Commands:
         self._read_later([(i["siid"], i["piid"]) for i in params if isinstance(i, dict)]
                          if method == "set_properties" else [])
         return result
+
+    def _set_cleanset(self, params):
+        """Per-room cleaning settings: {"cleanset": [[room_id, mode, water, times, (type, mopEffect, mopTemp)],
+        ...]} -> one map-edit `customeClean` write (the guard already allowlists that key)."""
+        cs = params.get("cleanset")
+        if set(params) - {"cleanset"} or not isinstance(cs, list) or not cs:
+            log.info("set_cleanset refused: body is {'cleanset': [[room id, ...], ...]}")
+            return
+        if not all(isinstance(e, list) and 4 <= len(e) <= 7 and all(type(x) is int for x in e) for e in cs):
+            log.info("set_cleanset refused: each element is a list of 4 to 7 integers")
+            return
+        value = json.dumps({"customeClean": cs}, separators=(",", ":"))
+        self._limited("set_cleanset", "refuse",
+                      lambda: ("action", {"siid": MAP_EDIT[0], "aiid": MAP_EDIT[1],
+                                          "in": [{"piid": 4, "value": value}]}, None))
 
     def _clean_segment(self, params):
         segments, repeats = params.get("segments"), params.get("repeats", 1)

@@ -278,6 +278,7 @@ class SavedMap:
     scale: int
     calibration: list
     updated_at: object  # ISO text given by the caller; only an image change sets it
+    path: object = None  # saved-map snapshot of the cleaning path (`tr`), or None
 
 
 def build(frame, layout=None, updated_at=None):
@@ -293,7 +294,7 @@ def build(frame, layout=None, updated_at=None):
     charger = _pose(frame.charger_x, frame.charger_y, frame.charger_angle, tail.get("nc"))
     return SavedMap(frame.map_id, layout, left, top, frame.grid_size, frame.width, frame.height, room, attr,
                     charger, render(image, frame.width, frame.height, colour, s), s,
-                    calibration(left, top, frame.grid_size, frame.height, s), updated_at)
+                    calibration(left, top, frame.grid_size, frame.height, s), updated_at, tail.get("tr"))
 
 
 def _pose(x, y, a, off=None):
@@ -342,11 +343,14 @@ def current_room(saved, pos):
     return min(inside)[1] if inside else None
 
 
-def camera_attributes(saved, live, on_dock, task_open):
+def camera_attributes(saved, live, on_dock, task_open, live_path=None):
     completed, pending = segments(live, task_open)
+    # The cleaning path (`tr`): the live-accumulated one while a task runs, else the saved-map snapshot.
+    # An SVG-ish string "M<x>,<y>L<dx>,<dy>...": M = absolute move (pen up, new stroke), L = relative draw.
     return {"rooms": saved.rooms, "calibration_points": saved.calibration,
             "vacuum_position": vacuum_position(saved, live, on_dock), "charger_position": saved.charger,
             "completed_segments": completed, "pending_segments": pending,
+            "path": live_path or saved.path,
             "updated_at": saved.updated_at, "map_id": saved.map_id}
 
 

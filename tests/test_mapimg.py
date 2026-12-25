@@ -384,7 +384,7 @@ def test_camera_vacuum_and_sensor_attributes():
     f1 = live(robot=(LEFT + 2 * GRID + 10, TOP + 2 * GRID + 10, 0), tail=tail)
     a1 = mapimg.camera_attributes(m, f1, on_dock=False, task_open=True)
     assert set(a1) == {"rooms", "calibration_points", "vacuum_position", "charger_position",
-                       "completed_segments", "pending_segments", "updated_at", "map_id"}
+                       "completed_segments", "pending_segments", "path", "updated_at", "map_id"}
     assert a1["completed_segments"] == [A_ID] and a1["pending_segments"] == [B_ID] and a1["map_id"] == 3
     json.dumps(a1)  # publishable as is
     f2 = live(robot=(LEFT + 6 * GRID, TOP + GRID + 5, 90), tail=tail)
@@ -399,3 +399,19 @@ def test_camera_vacuum_and_sensor_attributes():
     assert state == "Kitchen 2"
     assert attrs == {"room_id": A_ID, "room_name": "Kitchen 2", "room_icon": "mdi:home-outline"}
     assert mapimg.current_room_sensor(m, None, on_dock=False) == (None, None)
+
+
+def test_path_attribute_prefers_live_then_saved():
+    # The saved-map snapshot of the cleaning path comes from the frame tail's `tr`.
+    m = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(), "tr": "M5,5L1,1"}), "A")
+    assert m.path == "M5,5L1,1"
+    # No live path -> the attribute falls back to the saved snapshot.
+    assert mapimg.camera_attributes(m, None, on_dock=True, task_open=False)["path"] == "M5,5L1,1"
+    # A live (in-progress) path takes precedence; an empty live path falls back.
+    assert mapimg.camera_attributes(m, None, on_dock=False, task_open=True,
+                                    live_path="M9,9L2,2")["path"] == "M9,9L2,2"
+    assert mapimg.camera_attributes(m, None, on_dock=False, task_open=True, live_path="")["path"] == "M5,5L1,1"
+    # A map whose frame carries no `tr` has no snapshot.
+    m2 = mapimg.build(make_frame("A"), "A")
+    assert m2.path is None
+    assert mapimg.camera_attributes(m2, None, on_dock=True, task_open=False)["path"] is None

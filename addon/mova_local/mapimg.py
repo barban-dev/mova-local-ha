@@ -195,6 +195,7 @@ def rooms(frame, layout):
     room, _ = decode_cells(frame.pixels, layout)
     boxes = bounds(room, w, h)
     seg_inf = tail.get("seg_inf") if isinstance(tail.get("seg_inf"), dict) else {}
+    cs = cleanset(tail)
     colour = _colours(boxes, seg_inf, room, w, h)
     out = {}
     for rid in sorted(boxes):
@@ -207,8 +208,43 @@ def rooms(frame, layout):
              "x": left + lx * g + g // 2, "y": top + ly * g + g // 2}
         if custom:
             r["custom_name"] = custom
+        _apply_cleanset(r, cs.get(str(rid)))
         out[str(rid)] = r
     return out, room, (left, top)
+
+
+# Per-room cleaning settings (`cleanset`) value tables (§ per-room). The ints are
+# the robot's codes; names match the HA select options.
+_SUCTION_NAMES = {0: "quiet", 1: "standard", 2: "strong", 3: "turbo"}
+_WATER_NAMES = {1: "slightly_dry", 2: "moist", 3: "wet"}
+_CLEAN_TYPE_NAMES = {0: "sweeping_and_mopping", 1: "mopping", 2: "sweeping", 3: "mopping_after_sweeping"}
+_MOP_TEMP_NAMES = {0: "normal", 1: "warm"}
+
+
+def cleanset(tail):
+    """Per-room settings map from the tail `cleanset` (a JSON string): {str id: [mode, water, times, order,
+    type, mopEffect, mopTemp]}. Empty when absent/malformed."""
+    raw = tail.get("cleanset")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _apply_cleanset(r, a):
+    """Merge a room's raw cleanset array into its attribute dict (raw array + decoded names)."""
+    if not isinstance(a, list) or len(a) < 3:
+        return
+    r["clean_set"] = a  # raw ints, for an edit round-trip
+    r["clean_mode"] = _SUCTION_NAMES.get(a[0])
+    r["water_mode"] = _WATER_NAMES.get(a[1])
+    r["clean_times"] = a[2]
+    if len(a) >= 5:
+        r["clean_type"] = _CLEAN_TYPE_NAMES.get(a[4])
+    if len(a) >= 7:
+        r["mop_temperature"] = _MOP_TEMP_NAMES.get(a[6])
 
 
 # ---------- image ----------
@@ -278,6 +314,7 @@ class SavedMap:
     scale: int
     calibration: list
     updated_at: object  # ISO text given by the caller; only an image change sets it
+    path: object = None  # saved-map snapshot of the cleaning path (`tr`), or None
 
 
 def build(frame, layout=None, updated_at=None):
@@ -293,7 +330,7 @@ def build(frame, layout=None, updated_at=None):
     charger = _pose(frame.charger_x, frame.charger_y, frame.charger_angle, tail.get("nc"))
     return SavedMap(frame.map_id, layout, left, top, frame.grid_size, frame.width, frame.height, room, attr,
                     charger, render(image, frame.width, frame.height, colour, s), s,
-                    calibration(left, top, frame.grid_size, frame.height, s), updated_at)
+                    calibration(left, top, frame.grid_size, frame.height, s), updated_at, tail.get("tr"))
 
 
 def _pose(x, y, a, off=None):
@@ -342,11 +379,14 @@ def current_room(saved, pos):
     return min(inside)[1] if inside else None
 
 
-def camera_attributes(saved, live, on_dock, task_open):
+def camera_attributes(saved, live, on_dock, task_open, live_path=None):
     completed, pending = segments(live, task_open)
+    # The cleaning path (`tr`): the live-accumulated one while a task runs, else the saved-map snapshot.
+    # An SVG-ish string "M<x>,<y>L<dx>,<dy>...": M = absolute move (pen up, new stroke), L = relative draw.
     return {"rooms": saved.rooms, "calibration_points": saved.calibration,
             "vacuum_position": vacuum_position(saved, live, on_dock), "charger_position": saved.charger,
             "completed_segments": completed, "pending_segments": pending,
+            "path": live_path or saved.path,
             "updated_at": saved.updated_at, "map_id": saved.map_id}
 
 

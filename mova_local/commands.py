@@ -35,7 +35,8 @@ MAP_EDIT = ACTIONS["update_map_data"]  # 6/2
 SELECT_MAP_WAIT = 1.5  # PROTOCOL §9: seconds between the saved-map selection and the room clean
 MAP_REQUEST = '{"req_type":1,"frame_type":"I","force_type":1}'  # §1, as extras.py sends it
 ROOM_CLEAN = 18  # §1: 4/1 piid 1 for a room clean
-MAX_ROOMS, MAX_REPEATS = 32, 3  # §2.3
+ZONE_CLEAN = 19  # PHASE2: 4/1 piid 1 for a zone clean
+MAX_ROOMS, MAX_REPEATS, MAX_ZONES = 32, 3, 5  # §2.3; zones [inferred]
 ROTATION, VELOCITY = 180, 300  # §2.3 bounds [inferred]
 CLEAN_PERIOD, MAP_PERIOD, STEP_PERIOD = 5.0, 3.0, 0.2  # §7.6
 WATCHDOG = 2.5  # §7.7: a 0/0 step this long after the last non-zero one
@@ -192,6 +193,8 @@ class Commands:
         name, params = parsed
         if name == "clean_segment":
             self._clean_segment(params)
+        elif name == "clean_zone":
+            self._clean_zone(params)
         elif name == "set_cleanset":
             self._set_cleanset(params)
         elif name == "remote_control_move_step":
@@ -287,6 +290,37 @@ class Commands:
             return "action", {"siid": CLEAN[0], "aiid": CLEAN[1], "in": [
                 {"piid": 1, "value": ROOM_CLEAN}, {"piid": 10, "value": selects}]}, None
         self._limited("clean_segment", "refuse", build, CLEAN_PERIOD)
+
+    def _clean_zone(self, params):
+        """PHASE2 zone clean: {"zones": [[x0,y0,x1,y1], ...], "repeats"?} -> one 4/1 status 19 with
+        {"areas": [[x0,y0,x1,y1,repeats,suction,water], ...]} (coords in mm)."""
+        zones, repeats = params.get("zones"), params.get("repeats", 1)
+
+        def rect_ok(z):
+            return (isinstance(z, list) and len(z) == 4 and all(type(v) is int for v in z)
+                    and z[0] < z[2] and z[1] < z[3])
+
+        why = ("unknown parameter" if set(params) - {"zones", "repeats"} else
+               f"zones must be 1 to {MAX_ZONES} rectangles [x0,y0,x1,y1] with x0<x1, y0<y1"
+               if not (isinstance(zones, list) and 1 <= len(zones) <= MAX_ZONES
+                       and all(rect_ok(z) for z in zones)) else
+               f"repeats must be 1 to {MAX_REPEATS}"
+               if not (type(repeats) is int and 1 <= repeats <= MAX_REPEATS) else None)
+        if why:
+            log.info("clean_zone refused: %s", why)
+            return
+        c = self.robot.cache
+
+        def build():
+            suction = ent.num(c, FAN)
+            suction = suction if suction in range(4) else 1
+            water = WATER_LEVEL.get(ent.select(c, "mop_pad_humidity")[0], 2)
+            areas = json.dumps(
+                {"areas": [[z[0], z[1], z[2], z[3], repeats, suction, water] for z in zones]},
+                separators=(",", ":"))
+            return "action", {"siid": CLEAN[0], "aiid": CLEAN[1], "in": [
+                {"piid": 1, "value": ZONE_CLEAN}, {"piid": 10, "value": areas}]}, None
+        self._limited("clean_zone", "refuse", build, CLEAN_PERIOD)
 
     def _remote_step(self, params):
         rotation, velocity = params.get("rotation"), params.get("velocity")

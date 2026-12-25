@@ -374,6 +374,33 @@ def test_set_cleanset_refused(tmp_path, payload):
     drive(tmp_path, {}, body)
 
 
+def test_clean_zone_sends_status_19_areas(tmp_path):
+    async def body(robot, cmd):
+        cmd.send_command(b'{"command":"clean_zone","zones":[[100,200,1100,1200]],"repeats":2}')
+        await settle(cmd)
+        assert robot.calls == [("action", {"siid": 4, "aiid": 1, "in": [
+            {"piid": 1, "value": 19},
+            {"piid": 10, "value": '{"areas":[[100,200,1100,1200,2,2,3]]}'}]})]
+    drive_rooms(tmp_path, {(4, 4): 2, (28, 1): 27}, body)
+
+
+@pytest.mark.parametrize("payload", [
+    b'{"command":"clean_zone"}',                        # missing zones
+    b'{"command":"clean_zone","zones":[]}',             # empty
+    b'{"command":"clean_zone","zones":[[1,2,3]]}',      # not 4 values
+    b'{"command":"clean_zone","zones":[[3,2,1,4]]}',    # x0 >= x1
+    b'{"command":"clean_zone","zones":[[1,4,3,2]]}',    # y0 >= y1
+    b'{"command":"clean_zone","zones":[[1,2,3,4]],"repeats":4}',  # repeats > 3
+    b'{"command":"clean_zone","zones":[[1,2,3,4]],"x":1}',  # extra key
+])
+def test_clean_zone_refused(tmp_path, payload):
+    async def body(robot, cmd):
+        cmd.send_command(payload)
+        await settle(cmd)
+        assert robot.calls == []
+    drive(tmp_path, {}, body)
+
+
 def test_clean_segment_two_rooms_repeats_two(tmp_path):
     async def body(robot, cmd):
         cmd.send_command(json.dumps({"command": "clean_segment", "segments": [3, 5], "repeats": 2}).encode())

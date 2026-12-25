@@ -415,6 +415,23 @@ def test_cleanset_per_room_settings():
     assert "clean_set" not in mapimg.build(make_frame("A"), "A").rooms[str(A_ID)]
 
 
+def test_camera_cleanset_prefers_live_frame():
+    # Saved map carries a cleanset; a live frame can carry a newer one (the cleanset lives in the live map).
+    saved = {"seg_inf": seg_inf_default(), "cleanset": '{"4":[2,2,3,1,1,546,1],"9":[0,1,1,2,0,33,0]}'}
+    m = mapimg.build(make_frame("A", tail=saved), "A")
+    # No live frame -> saved values, same dict identity (the page keeps its state).
+    assert mapimg.camera_attributes(m, None, on_dock=True, task_open=False)["rooms"] is m.rooms
+    # A live frame with a fresh cleanset for room A (strong -> quiet) wins; room B, absent in live, stays saved.
+    f = live(tail={"cleanset": '{"4":[0,3,1,1,2,546,0]}'})
+    rooms = mapimg.camera_attributes(m, f, on_dock=False, task_open=False)["rooms"]
+    assert rooms[str(A_ID)]["clean_mode"] == "quiet" and rooms[str(A_ID)]["water_mode"] == "wet"
+    assert rooms[str(A_ID)]["clean_set"] == [0, 3, 1, 1, 2, 546, 0]
+    assert rooms[str(B_ID)]["clean_mode"] == "quiet"  # unchanged from the saved map
+    assert m.rooms[str(A_ID)]["clean_mode"] == "strong"  # the saved dict is not mutated
+    # A live frame without a cleanset -> saved values, same identity.
+    assert mapimg.camera_attributes(m, live(tail={}), on_dock=False, task_open=False)["rooms"] is m.rooms
+
+
 def test_path_attribute_prefers_live_then_saved():
     # The saved-map snapshot of the cleaning path comes from the frame tail's `tr`.
     m = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(), "tr": "M5,5L1,1"}), "A")

@@ -379,11 +379,34 @@ def current_room(saved, pos):
     return min(inside)[1] if inside else None
 
 
+def rooms_with_live_cleanset(saved, live):
+    """saved.rooms, but each room's per-room settings (`cleanset`) taken from the live frame when it carries them.
+    The cleanset lives in the live map; the saved /9 can lag or lack it (mapdata `cleanset` note), so an edit made
+    while idle shows as soon as a live frame arrives, without waiting for a new /9 upload. No live cleanset -> the
+    saved values, unchanged (same dict identity, so the camera page keeps its state)."""
+    if live is None:
+        return saved.rooms
+    cs = cleanset(tail_json(live))
+    if not cs:
+        return saved.rooms
+    merged, changed = {}, False
+    for k, r in saved.rooms.items():
+        a = cs.get(k)
+        if a is None:
+            merged[k] = r
+            continue
+        nr = dict(r)
+        _apply_cleanset(nr, a)
+        merged[k] = nr
+        changed = changed or nr != r
+    return merged if changed else saved.rooms
+
+
 def camera_attributes(saved, live, on_dock, task_open, live_path=None):
     completed, pending = segments(live, task_open)
     # The cleaning path (`tr`): the live-accumulated one while a task runs, else the saved-map snapshot.
     # An SVG-ish string "M<x>,<y>L<dx>,<dy>...": M = absolute move (pen up, new stroke), L = relative draw.
-    return {"rooms": saved.rooms, "calibration_points": saved.calibration,
+    return {"rooms": rooms_with_live_cleanset(saved, live), "calibration_points": saved.calibration,
             "vacuum_position": vacuum_position(saved, live, on_dock), "charger_position": saved.charger,
             "completed_segments": completed, "pending_segments": pending,
             "path": live_path or saved.path,

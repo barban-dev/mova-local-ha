@@ -286,6 +286,27 @@ def test_send_commands_selected_map_and_map_rotation(tmp_path):
     assert len(e.ctx.robot_calls()) == 2
 
 
+def test_send_commands_rename_room_and_type(tmp_path):
+    e = Env(tmp_path)
+    run(e.p.send_commands["rename_room"](e.ctx, {"map_id": 7, "room": 2, "name": "Cucina"}))
+    assert edit_value(e.ctx.robot_calls()[-1]) == {
+        "nsr": {"2": {"name": b64("Cucina"), "type": 0, "index": 0}}, "mapid": 7}
+    e.new_upload_of_9()
+    run(e.p.send_commands["set_room_type"](e.ctx, {"map_id": 7, "room": 1, "type": 4}))
+    assert "nsr" in edit_value(e.ctx.robot_calls()[-1])
+    e.new_upload_of_9()
+    run(e.p.send_commands["rename_map"](e.ctx, {"map_id": 8, "name": "Casa"}))
+    assert edit_value(e.ctx.robot_calls()[-1]) == {"nrism": {"8": {"name": "Casa"}}}
+    # Bad params are refused (no robot call), not raised.
+    e.new_upload_of_9()
+    before = len(e.ctx.robot_calls())
+    for name, params in (("rename_room", {"map_id": 7, "room": 2, "name": ""}),
+                         ("rename_room", {"map_id": 7, "room": 9, "name": "Nope"}),
+                         ("rename_room", {"map_id": 7, "room": 2, "name": "x", "extra": 1})):
+        run(e.p.send_commands[name](e.ctx, params))
+    assert len(e.ctx.robot_calls()) == before
+
+
 def test_class_r_routes_are_ha_and_class_x_routes_ingress(tmp_path):
     e = Env(tmp_path)
     for (method, path), (_, peer) in e.p.routes.items():

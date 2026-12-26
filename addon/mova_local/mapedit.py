@@ -706,8 +706,14 @@ class MapEdit:
             ("POST", x + "mapping"): (_route(self._x_mapping), "ingress"),
             ("POST", x + "multi_floor"): (_route(self._multi_floor), "ingress"),
         }
+        # Class-R (non-destructive, undoable) edits exposed to vacuum.send_command
+        # for the app's "Modifica della mappa" tools. The same handlers back the
+        # ingress routes above.
         self.send_commands = {"selected_map": self._command(self._map_select),
-                              "map_rotation": self._command(self._map_rotate)}
+                              "map_rotation": self._command(self._map_rotate),
+                              "rename_room": self._command(self._rename_room),
+                              "set_room_type": self._command(self._room_type),
+                              "rename_map": self._command(self._map_rename)}
 
     def configs(self, ctx):
         return ()

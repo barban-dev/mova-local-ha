@@ -315,6 +315,7 @@ class SavedMap:
     calibration: list
     updated_at: object  # ISO text given by the caller; only an image change sets it
     path: object = None  # saved-map snapshot of the cleaning path (`tr`), or None
+    zones: object = None  # {"no_go","walls","no_mop"} from the tail `vw`, or None
 
 
 def build(frame, layout=None, updated_at=None):
@@ -330,7 +331,21 @@ def build(frame, layout=None, updated_at=None):
     charger = _pose(frame.charger_x, frame.charger_y, frame.charger_angle, tail.get("nc"))
     return SavedMap(frame.map_id, layout, left, top, frame.grid_size, frame.width, frame.height, room, attr,
                     charger, render(image, frame.width, frame.height, colour, s), s,
-                    calibration(left, top, frame.grid_size, frame.height, s), updated_at, tail.get("tr"))
+                    calibration(left, top, frame.grid_size, frame.height, s), updated_at, tail.get("tr"),
+                    zones(tail))
+
+
+def zones(tail):
+    """No-go rectangles, virtual-wall lines and no-mop rectangles from the tail `vw` (robot mm):
+    {"no_go": [[x0,y0,x1,y1(,angle)], ...], "walls": [[x0,y0,x1,y1], ...], "no_mop": [[...], ...]}.
+    Empty lists when the key is absent. Edited via the `set_zones` command (mapedit `_zones`)."""
+    vw = tail.get("vw")
+
+    def lst(key):
+        v = vw.get(key) if isinstance(vw, dict) else None
+        return [i for i in v if isinstance(i, list)] if isinstance(v, list) else []
+
+    return {"no_go": lst("rect"), "walls": lst("line"), "no_mop": lst("mop")}
 
 
 def _pose(x, y, a, off=None):
@@ -406,10 +421,12 @@ def camera_attributes(saved, live, on_dock, task_open, live_path=None):
     completed, pending = segments(live, task_open)
     # The cleaning path (`tr`): the live-accumulated one while a task runs, else the saved-map snapshot.
     # An SVG-ish string "M<x>,<y>L<dx>,<dy>...": M = absolute move (pen up, new stroke), L = relative draw.
+    z = saved.zones or {"no_go": [], "walls": [], "no_mop": []}
     return {"rooms": rooms_with_live_cleanset(saved, live), "calibration_points": saved.calibration,
             "vacuum_position": vacuum_position(saved, live, on_dock), "charger_position": saved.charger,
             "completed_segments": completed, "pending_segments": pending,
             "path": live_path or saved.path,
+            "no_go": z["no_go"], "walls": z["walls"], "no_mop": z["no_mop"],
             "updated_at": saved.updated_at, "map_id": saved.map_id}
 
 

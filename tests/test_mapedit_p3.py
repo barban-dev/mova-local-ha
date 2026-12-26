@@ -8,7 +8,7 @@ import json
 import pytest
 
 from mova_local import frames, mapedit
-from test_mapedit import TAIL, Env, b64, edit_value, frame
+from test_mapedit import TAIL, Env, b64, edit_value, frame, run
 
 P3 = {**TAIL,
       "vw": {"line": [[0, 0, 100, 0]], "rect": [[1, 2, 3, 4, 30]], "mop": [[5, 5, 9, 9]],
@@ -50,6 +50,16 @@ def test_zones_echo_every_vw_key_and_new_rects_get_an_angle(tmp_path):
     assert sent(e) == {"vw": {**P3["vw"], "rect": [[1, 2, 3, 4, 30], [10, 20, 30, 40, 0]],
                               "line": [[0, 0, 100, 0], [5, 5, 6, 6]]}}
     assert e.edits()[-1]["inverse"] == {"vw": P3["vw"]}
+
+
+def test_set_zones_send_command(tmp_path):
+    e = env(tmp_path)
+    run(e.p.send_commands["set_zones"](e.ctx, {"map_id": 7, "no_go": [[10, 20, 30, 40]]}))
+    assert sent(e)["vw"]["rect"] == [[10, 20, 30, 40, 0]]
+    # Nothing to change / bad params are refused, not raised (no robot call).
+    before = len(e.ctx.robot_calls())
+    run(e.p.send_commands["set_zones"](e.ctx, {"map_id": 7}))
+    assert len(e.ctx.robot_calls()) == before
 
 
 def test_zones_accept_five_values_on_rect_and_mop_only(tmp_path):

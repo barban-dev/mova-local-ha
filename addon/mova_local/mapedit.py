@@ -713,6 +713,7 @@ class MapEdit:
                               "map_rotation": self._command(self._map_rotate),
                               "rename_room": self._command(self._rename_room),
                               "set_room_type": self._command(self._room_type),
+                              "set_zones": self._command(self._zones),
                               "rename_map": self._command(self._map_rename)}
 
     def configs(self, ctx):

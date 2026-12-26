@@ -384,7 +384,8 @@ def test_camera_vacuum_and_sensor_attributes():
     f1 = live(robot=(LEFT + 2 * GRID + 10, TOP + 2 * GRID + 10, 0), tail=tail)
     a1 = mapimg.camera_attributes(m, f1, on_dock=False, task_open=True)
     assert set(a1) == {"rooms", "calibration_points", "vacuum_position", "charger_position",
-                       "completed_segments", "pending_segments", "path", "updated_at", "map_id"}
+                       "completed_segments", "pending_segments", "path", "no_go", "walls", "no_mop",
+                       "updated_at", "map_id"}
     assert a1["completed_segments"] == [A_ID] and a1["pending_segments"] == [B_ID] and a1["map_id"] == 3
     json.dumps(a1)  # publishable as is
     f2 = live(robot=(LEFT + 6 * GRID, TOP + GRID + 5, 90), tail=tail)
@@ -430,6 +431,22 @@ def test_camera_cleanset_prefers_live_frame():
     assert m.rooms[str(A_ID)]["clean_mode"] == "strong"  # the saved dict is not mutated
     # A live frame without a cleanset -> saved values, same identity.
     assert mapimg.camera_attributes(m, live(tail={}), on_dock=False, task_open=False)["rooms"] is m.rooms
+
+
+def test_zones_from_tail_vw():
+    tail = {"seg_inf": seg_inf_default(),
+            "vw": {"rect": [[100, 200, 300, 400, 0]], "line": [[0, 0, 500, 0]],
+                   "mop": [[10, 20, 30, 40]], "addcpt": [[1, 2, 3, 4]]}}
+    m = mapimg.build(make_frame("A", tail=tail), "A")
+    assert m.zones == {"no_go": [[100, 200, 300, 400, 0]], "walls": [[0, 0, 500, 0]], "no_mop": [[10, 20, 30, 40]]}
+    a = mapimg.camera_attributes(m, None, on_dock=True, task_open=False)
+    assert a["no_go"] == [[100, 200, 300, 400, 0]] and a["walls"] == [[0, 0, 500, 0]]
+    assert a["no_mop"] == [[10, 20, 30, 40]]
+    # No vw -> empty lists.
+    m2 = mapimg.build(make_frame("A"), "A")
+    assert m2.zones == {"no_go": [], "walls": [], "no_mop": []}
+    a2 = mapimg.camera_attributes(m2, None, on_dock=True, task_open=False)
+    assert a2["no_go"] == [] and a2["walls"] == [] and a2["no_mop"] == []
 
 
 def test_path_attribute_prefers_live_then_saved():

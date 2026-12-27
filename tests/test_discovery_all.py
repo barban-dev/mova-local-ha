@@ -56,8 +56,9 @@ def test_shadow_sensor_configs(tls_files, tmp_path):
             assert f"sensor.{P}_schedules" in ids and f"button.{P}_find_pet" in ids
             assert not any(k.startswith(f"sensor.{P}_shadow_schedules") for k in ids)
             assert f"{PREFIX}/sensor/mova_local_{DID}_antiscalant/config" in ha.retained
-            # 36 sensors and the problem sensor of slice 1
-            assert sum(k.startswith(f"sensor.{P}_shadow_") for k in ids) == 36
+            # 36 built-in sensors + the mapedit_result provider sensor, and the problem sensor of slice 1
+            assert sum(k.startswith(f"sensor.{P}_shadow_") for k in ids) == 37
+            assert f"sensor.{P}_shadow_mapedit_result" in ids
     run(go())
 
 

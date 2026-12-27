@@ -425,6 +425,39 @@ def test_clean_segment_defaults_and_single_id(tmp_path):
     drive_rooms(tmp_path, {}, body)
 
 
+def test_new_clean_clears_the_collected_path(tmp_path):
+    async def body(robot, cmd):
+        cleared = []
+        cmd.clear_path = lambda: cleared.append(True)
+        cmd.send_command(b'{"command":"clean_segment","segments":[3]}')
+        await settle(cmd)
+        assert cleared == [True]  # a room clean drops the previous path
+        cleared.clear()
+        cmd.send_command(b'{"command":"clean_zone","zones":[[0,0,100,100]]}')
+        await settle(cmd)
+        assert cleared == [True]  # so does a zone clean
+        cleared.clear()
+        cmd.send_command(b'{"command":"clean_segment","segments":[]}')
+        await settle(cmd)
+        assert cleared == []  # a refused clean does not
+    drive_rooms(tmp_path, {}, body)
+
+
+def test_start_clears_path_only_on_a_fresh_clean(tmp_path):
+    async def body(robot, cmd):
+        cleared = []
+        cmd.clear_path = lambda: cleared.append(True)
+        cmd.vacuum(b"start")  # idle: a fresh clean -> clears
+        await settle(cmd)
+        assert cleared == [True]
+        cleared.clear()
+        robot.cache[(4, 1)] = (2, 0)  # a clean is open (status 2): resuming -> does not clear
+        cmd.vacuum(b"start")
+        await settle(cmd)
+        assert cleared == []
+    drive(tmp_path, {}, body)
+
+
 @pytest.mark.parametrize("params", [
     {"segments": [3, 99]},  # not a room of the map
     {"segments": list(range(1, 34))},  # 33 rooms

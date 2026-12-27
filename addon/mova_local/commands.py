@@ -87,6 +87,10 @@ class Commands:
         to select before a room clean (option select_saved_map_before_room_clean, PROTOCOL §9), or None.
         segments(): HA segment id -> room id of the current map (§2.3), or None while no map is known."""
         self.robot, self.rooms, self.saved_map_id, self.segments = robot, rooms, saved_map_id, segments
+        # Reset the collected cleaning path when a new clean starts. Bound by discovery to forward.clear_path;
+        # a no-op otherwise. Needed because clear_path is otherwise only wired to the integration API (off here),
+        # so the old path would persist across cleans and draw mixed with the new one.
+        self.clear_path = lambda: None
         self._map_waiting = False  # a 6/1 request waits for its reply
         self._last_step = -math.inf  # loop time of the last remote step sent
         self._last_move = -math.inf  # loop time of the last non-zero remote step sent
@@ -117,6 +121,8 @@ class Commands:
         """§5.1 vacuum commands. pause, stop and return_to_base are never dropped or delayed (§7.6)."""
         c, w = self.robot.cache, word(payload)
         if w == "start":
+            if not ent.task_open(c):  # a fresh clean, not resuming a paused one: drop the old path
+                self.clear_path()
             self._limited("start", "drop", lambda: action(WASH, "1,1") if ent.washing_paused(c) else action(START))
         elif w in ("pause", "stop", "return_to_base"):
             self._drop_remote()  # no queued move and no watchdog 0/0 after these
@@ -281,6 +287,7 @@ class Commands:
             log.info("clean_segment refused: %s", why)
             return
         c = self.robot.cache
+        self.clear_path()  # a new room clean: drop the previous clean's path
 
         def build():
             suction = ent.num(c, FAN)
@@ -310,6 +317,7 @@ class Commands:
             log.info("clean_zone refused: %s", why)
             return
         c = self.robot.cache
+        self.clear_path()  # a new zone clean: drop the previous clean's path
 
         def build():
             suction = ent.num(c, FAN)

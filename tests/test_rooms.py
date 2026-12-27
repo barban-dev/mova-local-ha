@@ -269,6 +269,25 @@ def test_floor_comes_from_the_saved_map_when_live_frames_have_none(tmp_path):
         == 409  # no saved map: the live frame has no material
 
 
+def test_floor_can_be_set_with_no_live_map_using_the_saved_map(tmp_path):
+    # A docked robot has no live map (ctx.map None). Floor material lives in the saved map, so the floor route
+    # falls back to the saved model and still works; settings/order (which need the live frame) do not.
+    saved = model()
+    p = rooms.Rooms(Store(tmp_path), saved_model=lambda: saved)
+    ctx = FakeCtx()
+    ctx.map = None  # no live map (docked)
+    assert do(p, ctx, "/api/rooms/floor", {"room": 2, "material": 1, "direction": 90})[0] == 200
+    assert ctx.sent() == {"nsm": {"2": {"material": 1, "direction": 90}}}
+    # settings still require a live map
+    s = FakeCtx()
+    s.map = None
+    assert do(p, s, "/api/rooms/settings", {"room": 2, "suction": 1})[0] == 409
+    # no live map AND no saved map with materials -> still 409
+    n = FakeCtx()
+    n.map = None
+    assert do(rooms.Rooms(Store(tmp_path / "x")), n, "/api/rooms/floor", {"room": 2, "material": 2})[0] == 409
+
+
 def test_floor_room_without_material_undoes_to_none(tmp_path):
     tail = {**TAIL, "seg_inf": {**TAIL["seg_inf"], "3": {"type": 3, "index": 0}}}
     p = rooms.Rooms(Store(tmp_path))

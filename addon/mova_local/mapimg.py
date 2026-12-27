@@ -213,6 +213,25 @@ def rooms(frame, layout):
     return out, room, (left, top)
 
 
+def hidden_rooms(tail):
+    """Rooms hidden by the tail `delsr`: they have no pixels, so `rooms()` drops them. We list them from
+    `seg_inf` ({room_id, name, type, hidden:True, custom_name?}) so the app can show them and offer to
+    un-hide (set_room_hidden hidden=false). Empty list when none."""
+    delsr = tail.get("delsr")
+    if not isinstance(delsr, list):
+        return []
+    seg_inf = tail.get("seg_inf") if isinstance(tail.get("seg_inf"), dict) else {}
+    out = []
+    for rid in sorted({i for i in delsr if _int(i)}):
+        info = seg_inf.get(str(rid)) if isinstance(seg_inf.get(str(rid)), dict) else {}
+        name, custom, rtype, index = _name(info, rid)
+        r = {"room_id": rid, "name": name, "type": rtype, "index": index, "hidden": True}
+        if custom:
+            r["custom_name"] = custom
+        out.append(r)
+    return out
+
+
 # Per-room cleaning settings (`cleanset`) value tables (§ per-room). The ints are
 # the robot's codes; names match the HA select options.
 _SUCTION_NAMES = {0: "quiet", 1: "standard", 2: "strong", 3: "turbo"}
@@ -316,6 +335,12 @@ class SavedMap:
     updated_at: object  # ISO text given by the caller; only an image change sets it
     path: object = None  # saved-map snapshot of the cleaning path (`tr`), or None
     zones: object = None  # {"no_go","walls","no_mop"} from the tail `vw`, or None
+    hidden: object = None  # [room dicts] hidden by `delsr` (no pixels), or None
+    thresholds: object = None  # {"passable","impassable","ramps","cliff"} from the tail `vws`, or None
+    curtains: object = None  # [line] from the tail `curtain.line` (else `ct.line`), or None
+    carpets: object = None  # {"added","deleted","detected"} bbox rects from `vw`/`carpet_*`, or None
+    furniture: object = None  # [rotated bbox rect + id] from the tail `funiture_info`, or None
+    furniture_raw: object = None  # the raw `funiture_info` list (set_furniture `read`), or None
 
 
 def build(frame, layout=None, updated_at=None):
@@ -332,7 +357,8 @@ def build(frame, layout=None, updated_at=None):
     return SavedMap(frame.map_id, layout, left, top, frame.grid_size, frame.width, frame.height, room, attr,
                     charger, render(image, frame.width, frame.height, colour, s), s,
                     calibration(left, top, frame.grid_size, frame.height, s), updated_at, tail.get("tr"),
-                    zones(tail))
+                    zones(tail), hidden_rooms(tail), thresholds(tail), curtains(tail), carpets(tail),
+                    furniture(tail), tail.get("funiture_info") if isinstance(tail.get("funiture_info"), list) else None)
 
 
 def zones(tail):
@@ -346,6 +372,72 @@ def zones(tail):
         return [i for i in v if isinstance(i, list)] if isinstance(v, list) else []
 
     return {"no_go": lst("rect"), "walls": lst("line"), "no_mop": lst("mop")}
+
+
+def thresholds(tail):
+    """Virtual sills / ramps from the tail `vws` (robot mm): `passable` (`vwsl`) and `impassable` (`npthrsd`)
+    sill lines, `ramps` (`ramp`, rects [x0,y0,x1,y1(,angle)]) and read-only `cliff` lines. Empty lists when
+    the key is absent. The editable three are changed via the `set_thresholds` command (mapedit `_thresholds`)."""
+    vws = tail.get("vws")
+
+    def lst(key):
+        v = vws.get(key) if isinstance(vws, dict) else None
+        return [i for i in v if isinstance(i, list)] if isinstance(v, list) else []
+
+    return {"passable": lst("vwsl"), "impassable": lst("npthrsd"), "ramps": lst("ramp"), "cliff": lst("cliff")}
+
+
+def curtains(tail):
+    """Curtain lines from the tail `curtain.line` (robot mm), else `ct.line` when `ct` is an object. Empty
+    list when absent. Edited via the `set_curtains` command (mapedit `_curtains`)."""
+    c = tail.get("curtain") if "curtain" in tail else tail.get("ct")
+    c = c if isinstance(c, dict) else {}
+    v = c.get("line")
+    return [i for i in v if isinstance(i, list)] if isinstance(v, list) else []
+
+
+def carpets(tail):
+    """Carpet regions as bbox rects [x0,y0,x1,y1] (robot mm): `added` (`vw.addcpt`), `deleted` (`vw.nocpt`)
+    and robot-`detected` (`carpet_polygon`/`carpet_info`). Reuses mapdata's parsers (ellipse/polygon -> bbox).
+    Empty lists when absent."""
+    from . import mapdata  # lazy: mapdata imports mapimg at module top (avoid the import cycle)
+    vw = tail.get("vw") if isinstance(tail.get("vw"), dict) else {}
+
+    def rects(items, with_id=False):
+        out = []
+        for c in (items or ()):
+            if not (c and all(k in c for k in ("x0", "y0", "x1", "y1"))):
+                continue
+            r = [c["x0"], c["y0"], c["x1"], c["y1"]]
+            if with_id and c.get("id") is not None:
+                r.append(c["id"])  # added carpets carry their id so the app can replace/remove them
+            out.append(r)
+        return out
+
+    def parsed(key):
+        v = vw.get(key)
+        return [mapdata._carpet(i) for i in v if isinstance(i, list)] if isinstance(v, list) else []
+
+    return {"added": rects(parsed("addcpt"), with_id=True), "deleted": rects(parsed("nocpt")),
+            "detected": rects(mapdata._detected(tail))}
+
+
+def furniture(tail):
+    """Furniture footprints as rotated bbox rects [x0,y0,x1,y1,angle°,id] (robot mm) from the tail
+    `funiture_info` (sic); id is the row index (what set_furniture move/remove take). Hidden rows are
+    skipped. Empty list when absent. Reuses mapdata's `_furniture`."""
+    from . import mapdata  # lazy: avoid the mapimg<->mapdata import cycle
+    v = tail.get("funiture_info")
+    if not isinstance(v, list):
+        return []
+    out = []
+    for n, r in enumerate(v):
+        f = mapdata._furniture(n, r)
+        if not f or f.get("hidden") or any(f.get(k) is None for k in ("x0", "y0", "x1", "y1")):
+            continue
+        ang = f["angle"] if isinstance(f.get("angle"), (int, float)) else 0
+        out.append([f["x0"], f["y0"], f["x1"], f["y1"], ang, n])
+    return out
 
 
 def _pose(x, y, a, off=None):
@@ -427,6 +519,12 @@ def camera_attributes(saved, live, on_dock, task_open, live_path=None):
             "completed_segments": completed, "pending_segments": pending,
             "path": live_path or saved.path,
             "no_go": z["no_go"], "walls": z["walls"], "no_mop": z["no_mop"],
+            "hidden_rooms": saved.hidden or [],
+            "thresholds": saved.thresholds or {"passable": [], "impassable": [], "ramps": [], "cliff": []},
+            "curtains": saved.curtains or [],
+            "carpets": saved.carpets or {"added": [], "deleted": [], "detected": []},
+            "furniture": saved.furniture or [],
+            "furniture_raw": saved.furniture_raw or [],
             "updated_at": saved.updated_at, "map_id": saved.map_id}
 
 

@@ -385,6 +385,7 @@ def test_camera_vacuum_and_sensor_attributes():
     a1 = mapimg.camera_attributes(m, f1, on_dock=False, task_open=True)
     assert set(a1) == {"rooms", "calibration_points", "vacuum_position", "charger_position",
                        "completed_segments", "pending_segments", "path", "no_go", "walls", "no_mop",
+                       "hidden_rooms", "thresholds", "curtains", "carpets", "furniture", "furniture_raw",
                        "updated_at", "map_id"}
     assert a1["completed_segments"] == [A_ID] and a1["pending_segments"] == [B_ID] and a1["map_id"] == 3
     json.dumps(a1)  # publishable as is
@@ -400,6 +401,26 @@ def test_camera_vacuum_and_sensor_attributes():
     assert state == "Kitchen 2"
     assert attrs == {"room_id": A_ID, "room_name": "Kitchen 2", "room_icon": "mdi:home-outline"}
     assert mapimg.current_room_sensor(m, None, on_dock=False) == (None, None)
+
+
+def test_hidden_rooms_listed_from_delsr_and_seg_inf():
+    # Room 5 is hidden (in `delsr`) and has a seg_inf entry but no pixels, so
+    # `rooms` drops it; it must surface in `hidden_rooms` (and the camera attr).
+    HID = 5
+    seg = {**seg_inf_default(),
+           str(HID): {"type": 2, "index": 0,
+                      "name": base64.b64encode("Studio".encode()).decode()}}
+    m = mapimg.build(make_frame("A", tail={"seg_inf": seg, "delsr": [HID]}), "A")
+    assert str(HID) not in m.rooms  # no pixels -> not a drawn room
+    assert m.hidden == [{"room_id": HID, "name": "Studio", "type": 2,
+                         "index": 0, "hidden": True, "custom_name": "Studio"}]
+    a = mapimg.camera_attributes(m, None, on_dock=True, task_open=False)
+    assert a["hidden_rooms"] == m.hidden
+    json.dumps(a)  # publishable as is
+    # No delsr -> empty list.
+    m2 = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default()}), "A")
+    assert m2.hidden == []
+    assert mapimg.camera_attributes(m2, None, True, False)["hidden_rooms"] == []
 
 
 def test_cleanset_per_room_settings():
@@ -447,6 +468,68 @@ def test_zones_from_tail_vw():
     assert m2.zones == {"no_go": [], "walls": [], "no_mop": []}
     a2 = mapimg.camera_attributes(m2, None, on_dock=True, task_open=False)
     assert a2["no_go"] == [] and a2["walls"] == [] and a2["no_mop"] == []
+
+
+def test_thresholds_from_tail_vws():
+    tail = {"seg_inf": seg_inf_default(),
+            "vws": {"vwsl": [[0, 0, 500, 0]], "npthrsd": [[10, 10, 10, 500]],
+                    "ramp": [[100, 200, 300, 400, 0]], "cliff": [[1, 2, 3, 4]], "pthrsd": [[9, 9, 9, 9]]}}
+    m = mapimg.build(make_frame("A", tail=tail), "A")
+    assert m.thresholds == {"passable": [[0, 0, 500, 0]], "impassable": [[10, 10, 10, 500]],
+                            "ramps": [[100, 200, 300, 400, 0]], "cliff": [[1, 2, 3, 4]]}
+    a = mapimg.camera_attributes(m, None, on_dock=True, task_open=False)
+    assert a["thresholds"] == m.thresholds
+    json.dumps(a)
+    # No vws -> empty lists.
+    m2 = mapimg.build(make_frame("A"), "A")
+    assert m2.thresholds == {"passable": [], "impassable": [], "ramps": [], "cliff": []}
+    assert mapimg.camera_attributes(m2, None, True, False)["thresholds"] == m2.thresholds
+
+
+def test_curtains_from_tail_curtain_or_ct():
+    m = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(),
+                                           "curtain": {"line": [[0, 0, 300, 0]]}}), "A")
+    assert m.curtains == [[0, 0, 300, 0]]
+    assert mapimg.camera_attributes(m, None, True, False)["curtains"] == [[0, 0, 300, 0]]
+    # Falls back to `ct.line` when there is no `curtain`.
+    m2 = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(), "ct": {"line": [[1, 2, 3, 4]]}}), "A")
+    assert m2.curtains == [[1, 2, 3, 4]]
+    # Absent -> empty list.
+    m3 = mapimg.build(make_frame("A"), "A")
+    assert m3.curtains == []
+    assert mapimg.camera_attributes(m3, None, True, False)["curtains"] == []
+
+
+def test_carpets_bbox_from_vw_and_detected():
+    tail = {"seg_inf": seg_inf_default(),
+            "vw": {"addcpt": [[100, 200, 300, 400, 1, 0, 5]],   # a rect carpet (shape 0)
+                   "nocpt": [[10, 10, 20, 20, 2, 0, 6]]},
+            "carpet_info": {"7": [500, 600, 700, 800]}}        # robot-detected
+    m = mapimg.build(make_frame("A", tail=tail), "A")
+    assert m.carpets == {"added": [[100, 200, 300, 400, 1]], "deleted": [[10, 10, 20, 20]],
+                         "detected": [[500, 600, 700, 800]]}
+    a = mapimg.camera_attributes(m, None, True, False)
+    assert a["carpets"] == m.carpets
+    json.dumps(a)
+    # An ellipse carpet (shape 1: cx, cy, rx, ry) becomes its bounding box.
+    m2 = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(),
+                                            "vw": {"addcpt": [[100, 100, 30, 20, 3, 1, 5]]}}), "A")
+    assert m2.carpets["added"] == [[70, 80, 130, 120, 3]]
+    # Absent -> empty lists.
+    m3 = mapimg.build(make_frame("A"), "A")
+    assert m3.carpets == {"added": [], "deleted": [], "detected": []}
+
+
+def test_furniture_rotated_bbox_skips_hidden():
+    # one visible row (fid, type, room, w, h, _, x, y, _, angle, _, _, scale) and one hidden (r[15] truthy)
+    visible = [5, 2, 3, 200, 100, 0, 1000, 2000, 0, 30, 0, 0, 1.0]
+    hidden = [6, 2, 3, 200, 100, 0, 500, 500, 0, 0, 0, 0, 1.0, 0, 0, 1]
+    m = mapimg.build(make_frame("A", tail={"seg_inf": seg_inf_default(),
+                                           "funiture_info": [visible, hidden]}), "A")
+    assert m.furniture == [[900, 1950, 1100, 2050, 30, 0]]  # centre±w/2,h/2 + angle + id; hidden skipped
+    assert mapimg.camera_attributes(m, None, True, False)["furniture"] == m.furniture
+    m2 = mapimg.build(make_frame("A"), "A")
+    assert m2.furniture == []
 
 
 def test_path_attribute_prefers_live_then_saved():

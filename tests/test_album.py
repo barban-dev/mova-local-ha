@@ -364,7 +364,10 @@ def test_a_plain_index_is_saved_and_halts_everything(tmp_path, plain):
 
 def test_an_index_that_does_not_open_with_its_pwd_halts(tmp_path):
     ex, robot, ctx, store = make(tmp_path, dict(ALBUM))
-    robot.files["/data/fileManage/conf.json"] = b"\x00" * 64  # neither plain nor ECB under its pwd
+    # Neither plain nor valid ECB under its pwd. 63 bytes (not a 16-byte multiple) so openssl ECB always
+    # errors -> AlbumError -> halt. A block-aligned blob would ECB-"open" to garbage ~1/256 of random pwds
+    # (secrets.token_hex in _fetch), hit the "not a JSON list" keep path, and not halt: a flaky failure.
+    robot.files["/data/fileManage/conf.json"] = b"\x00" * 63
     robot.plain.add("/data/fileManage/conf.json")
     assert check(ex, ctx) == 0 and store_halted(ex) and len(quarantined(store)) == 1
 

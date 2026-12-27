@@ -141,8 +141,9 @@ def test_rename_room_exact_json_and_inverse(tmp_path):
     status, body, _ = e.post("/api/mapedit/room/rename", {"map_id": 7, "room": 2, "name": "Café"})
     assert status == 200, body
     (call,) = e.ctx.robot_calls()
+    # Room 2 is type 4 in the fixture; a rename KEEPS that type (regression: rename reset it to 0).
     assert call[1]["in"][0]["value"] == json.dumps(
-        {"nsr": {"2": {"name": b64("Café"), "type": 0, "index": 0}}, "mapid": 7}, separators=(",", ":"))
+        {"nsr": {"2": {"name": b64("Café"), "type": 4, "index": 0}}, "mapid": 7}, separators=(",", ":"))
     (rec,) = e.edits()
     assert rec["kind"] == "rename_room" and rec["map_id"] == 7
     assert rec["inverse"] == {"nsr": {"2": {"type": 4, "index": 0}}, "mapid": 7}
@@ -155,10 +156,12 @@ def test_rename_room_exact_json_and_inverse(tmp_path):
 def test_set_room_type_takes_the_next_free_index(tmp_path):
     e = Env(tmp_path)
     assert e.post("/api/mapedit/room/type", {"map_id": 7, "room": 1, "type": 4})[0] == 200
-    # PLAN3 A: the app's form, every typed or named room as read plus the changed one
-    assert edit_value(e.ctx.robot_calls()[-1]) == {"nsr": {"1": {"type": 4, "index": 2, "roomID": 11},
-                                                           "2": {"type": 4, "index": 0}, "3": {"type": 4, "index": 1}},
-                                                   "mapid": 7}
+    # PLAN3 A: the app's form, every typed or named room as read plus the changed one. The changed room
+    # KEEPS its custom name ("Atelier") - a type change must not erase it (regression: "Studio" -> "Study").
+    assert edit_value(e.ctx.robot_calls()[-1]) == {
+        "nsr": {"1": {"name": b64("Atelier"), "type": 4, "index": 2, "roomID": 11},
+                "2": {"type": 4, "index": 0}, "3": {"type": 4, "index": 1}},
+        "mapid": 7}
     assert e.edits()[-1]["inverse"]["nsr"]["1"] == {"name": b64("Atelier"), "type": 0, "index": 0, "roomID": 11}
 
 
@@ -289,11 +292,14 @@ def test_send_commands_selected_map_and_map_rotation(tmp_path):
 def test_send_commands_rename_room_and_type(tmp_path):
     e = Env(tmp_path)
     run(e.p.send_commands["rename_room"](e.ctx, {"map_id": 7, "room": 2, "name": "Cucina"}))
-    assert edit_value(e.ctx.robot_calls()[-1]) == {
-        "nsr": {"2": {"name": b64("Cucina"), "type": 0, "index": 0}}, "mapid": 7}
+    assert edit_value(e.ctx.robot_calls()[-1]) == {  # room 2 is type 4: the rename keeps it
+        "nsr": {"2": {"name": b64("Cucina"), "type": 4, "index": 0}}, "mapid": 7}
     e.new_upload_of_9()
     run(e.p.send_commands["set_room_type"](e.ctx, {"map_id": 7, "room": 1, "type": 4}))
     assert "nsr" in edit_value(e.ctx.robot_calls()[-1])
+    e.new_upload_of_9()
+    run(e.p.send_commands["set_room_hidden"](e.ctx, {"map_id": 7, "room": 3, "hidden": True}))
+    assert edit_value(e.ctx.robot_calls()[-1]) == {"delsr": [3], "mapid": 7}
     e.new_upload_of_9()
     run(e.p.send_commands["rename_map"](e.ctx, {"map_id": 8, "name": "Casa"}))
     assert edit_value(e.ctx.robot_calls()[-1]) == {"nrism": {"8": {"name": "Casa"}}}
@@ -307,12 +313,38 @@ def test_send_commands_rename_room_and_type(tmp_path):
     assert len(e.ctx.robot_calls()) == before
 
 
+def test_geometry_edits_exposed_as_send_commands(tmp_path):
+    # The app drives these via vacuum.send_command (not the ingress routes), so each must be registered.
+    e = Env(tmp_path)
+    for name in ("set_zones", "set_thresholds", "set_curtains", "set_carpets", "set_furniture",
+                 "map_backup"):
+        assert name in e.p.send_commands, name
+
+
+def test_destructive_send_command_reports_outcome_via_sensor(tmp_path):
+    e = Env(tmp_path, destructive=True)
+    assert ("sensor", "mapedit_result",
+            {"name": "Map Edit Result", "icon": "mdi:map-check", "entity_category": "diagnostic"}) \
+        in tuple(e.p.configs(e.ctx))
+    assert e.p.states(e.ctx)["mapedit_result"] == ("idle", None, True)
+    # A refused op records error and echoes the caller's op_id; op_id must be stripped before the strict handler.
+    run(e.p.send_commands["merge_rooms"](
+        e.ctx, {"map_id": 7, "rooms": [2, 3], "confirm": "nope", "op_id": "abc"}))
+    state, attrs, avail = e.p.states(e.ctx)["mapedit_result"]
+    assert state == "error" and avail is True
+    assert attrs["op"] == "merge" and attrs["op_id"] == "abc" and attrs["ok"] is False and attrs["error"]
+
+
 def test_class_r_routes_are_ha_and_class_x_routes_ingress(tmp_path):
     e = Env(tmp_path)
     for (method, path), (_, peer) in e.p.routes.items():
         assert path.startswith(("/api/mapedit/", "/api/mapvault"))
         assert peer == ("ingress" if path.startswith("/api/mapedit/x/") else "ha"), path
-    assert not any("x/" in n or "merge" in n or "delete" in n for n in e.p.send_commands)
+    # Divergence from upstream: class-X destructive edits are ALSO exposed as send_commands, because the
+    # mova-local app cannot reach the ingress routes (HA rejects long-lived tokens on the hassio/ingress
+    # proxy). Safety (gate + confirm + auto-backup) travels with the handlers; outcome is reported via the
+    # `mapedit_result` sensor. The ingress peer class on the HTTP routes above is unchanged.
+    assert {"restore_map", "merge_rooms", "split_room", "delete_map"} <= set(e.p.send_commands)
     assert e.p.commands == {} and e.p.poll == ()
     assert len(web._provider_routes(SimpleNamespace(providers=[e.p]))) == len(e.p.routes)  # no clash, all valid
 

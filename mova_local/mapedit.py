@@ -230,7 +230,11 @@ def _with_map(inverse, map_id):
 
 def rename_room(model, map_id, room, name):
     r = _room(model, room)
-    new = {"name": base64.b64encode(_text(name).encode()).decode(), "type": 0, "index": 0,
+    # Keep the room's existing type/index: a rename must not reset the type [regression: rename cleared the
+    # type the way a type change cleared the name]. prior is the room's current nsr entry (empty if untyped).
+    prior = (mapdata.inverse(model, "nsr") or {"nsr": {}})["nsr"].get(str(room), {})
+    new = {"name": base64.b64encode(_text(name).encode()).decode(),
+           "type": prior.get("type", 0), "index": prior.get("index", 0),
            **({"roomID": r["unique_id"]} if r["unique_id"] else {})}
     return {"nsr": {str(room): new}, "mapid": map_id}, _with_map(mapdata.inverse(model, "nsr", [room]), map_id)
 
@@ -251,7 +255,10 @@ def set_room_type(model, map_id, room, room_type):
     _need(type(room_type) is int and room_type in ROOM_TYPES, "unknown room type")
     now = (mapdata.inverse(model, "nsr") or {"nsr": {}})["nsr"]
     rooms = {k: v for k, v in now.items() if v.get("type") not in (None, 0) or "name" in v}
-    rooms[str(room)] = {"type": room_type, "index": _type_index(model, room, room_type),
+    # Keep the changed room's existing custom name (and any other read keys): a type change must not
+    # erase the name the way it did before [regression: a type edit dropped "Studio" -> default "Study"].
+    rooms[str(room)] = {**now.get(str(room), {}),
+                        "type": room_type, "index": _type_index(model, room, room_type),
                         **({"roomID": r["unique_id"]} if r["unique_id"] else {})}
     inverse = mapdata.inverse(model, "nsr", [int(k) for k in rooms])
     return {"nsr": dict(sorted(rooms.items(), key=lambda kv: int(kv[0]))), "mapid": map_id}, _with_map(inverse, map_id)
@@ -673,6 +680,10 @@ class MapEdit:
         self._vault_url = f"http://{advertise_host}:{upload_port}/mapvault/"
         self.destructive_enabled = destructive_enabled
         self._last = None  # (/9 stat key, clock) when the last class R edit or undo went out
+        # Outcome of the last destructive send_command, exposed as the `mapedit_result` sensor so the app
+        # (which drives these via fire-and-forget send_command, not the ingress routes) gets ok/error feedback.
+        self._last_result = None
+        self._result_seq = 0
         r, x = "/api/mapedit/", "/api/mapedit/x/"
         self.routes = {
             ("POST", r + "room/rename"): (_route(self._rename_room), "ha"),
@@ -713,14 +724,31 @@ class MapEdit:
                               "map_rotation": self._command(self._map_rotate),
                               "rename_room": self._command(self._rename_room),
                               "set_room_type": self._command(self._room_type),
+                              "set_room_hidden": self._command(self._room_hidden),
                               "set_zones": self._command(self._zones),
+                              "set_thresholds": self._command(self._thresholds),
+                              "set_curtains": self._command(self._curtains),
+                              "set_carpets": self._command(self._carpets),
+                              "set_furniture": self._command(self._furniture),
+                              "map_backup": self._command(self._backup),
+                              # Class-X destructive edits as send_commands (the app can't use the ingress routes:
+                              # HA rejects long-lived tokens on the hassio/ingress proxy). The gate, the `confirm`
+                              # check and the auto-backup all travel with the handlers; the `mapedit_result`
+                              # sensor carries the outcome back, since send_command itself returns nothing.
+                              "restore_map": self._result_command("restore", self._x_restore),
+                              "merge_rooms": self._result_command("merge", self._x_merge),
+                              "split_room": self._result_command("split", self._x_split),
+                              "delete_map": self._result_command("delete", self._x_delete),
                               "rename_map": self._command(self._map_rename)}
 
     def configs(self, ctx):
-        return ()
+        return (("sensor", "mapedit_result", {"name": "Map Edit Result", "icon": "mdi:map-check",
+                                              "entity_category": "diagnostic"}),)
 
     def states(self, ctx):
-        return {}
+        r = self._last_result
+        state = "idle" if r is None else ("ok" if r["ok"] else "error")
+        return {"mapedit_result": (state, r, True)}
 
     @staticmethod
     def _command(fn):
@@ -730,6 +758,24 @@ class MapEdit:
             except Refused as e:
                 log.info("map edit command refused: %s", e.error)
         return handler
+
+    def _result_command(self, op, fn):
+        """Like _command, but records the outcome in the `mapedit_result` sensor for the app to poll.
+        The caller passes an `op_id` nonce in params; it is echoed back so the app matches its request."""
+        async def handler(ctx, params):
+            # Pop op_id before the handler runs: the edit handlers validate keys strictly (_keys).
+            op_id = params.pop("op_id", None) if isinstance(params, dict) else None
+            try:
+                await fn(ctx, params)
+                self._record(op, op_id, True, None)
+            except Refused as e:
+                log.info("map edit %s refused: %s", op, e.error)
+                self._record(op, op_id, False, e.error)
+        return handler
+
+    def _record(self, op, op_id, ok, error):
+        self._result_seq += 1
+        self._last_result = {"op": op, "op_id": op_id, "ok": ok, "error": error, "seq": self._result_seq}
 
     # ---- reads ----
 

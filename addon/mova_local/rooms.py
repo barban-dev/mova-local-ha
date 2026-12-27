@@ -152,7 +152,7 @@ class Rooms:
             ("POST", "/api/rooms/settings"): (self._route(self._settings), "ha"),
             ("POST", "/api/rooms/order"): (self._route(self._order), "ha"),
             ("POST", "/api/rooms/order/clear"): (self._route(self._clear), "ha"),
-            ("POST", "/api/rooms/floor"): (self._route(self._floor), "ha"),
+            ("POST", "/api/rooms/floor"): (self._route(self._floor, allow_saved=True), "ha"),
         }
 
     def configs(self, ctx):
@@ -287,11 +287,19 @@ class Rooms:
 
     # ---- routes ----
 
-    def _route(self, build):
+    def _route(self, build, allow_saved=False):
         async def handler(ctx, req, body):
             async with self._lock:
                 try:
-                    m = _model(ctx)
+                    try:
+                        m = _model(ctx)
+                    except Refused:
+                        # Floor material lives in the saved map's seg_inf, not the live frame, so it can be
+                        # set with no live map (e.g. a docked robot): fall back to the saved model when the
+                        # route allows it. Settings/order need the live model (cleanset/order live there).
+                        m = self._floor_model(None) if allow_saved else None
+                        if not (isinstance(m, dict) and m.get("raw") is not None):
+                            raise
                     overlays, kind, payload, before = build(ctx, m, body)
                 except Refused as e:
                     return e.status, {"ok": False, "error": e.error}, {}

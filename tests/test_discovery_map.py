@@ -60,6 +60,8 @@ def test_camera_config_image_once_and_pose_attributes(tls_files, tmp_path):
             assert set(first["rooms"]) == {str(A_ID), str(B_ID)} and first["map_id"] == 3
             assert first["vacuum_position"] is None and first["updated_at"]
             assert len(first["calibration_points"]) == 3
+            assert first["map_backups"] == []  # restore picker: none yet in a fresh vault
+            assert "map_name" in first  # selected map's name (or null) for restore/delete confirm
             await live(c, IN_B)
             await ha.until(lambda: json.loads(ha.retained[ATTRS])["vacuum_position"] is not None)
             after = json.loads(ha.retained[ATTRS])

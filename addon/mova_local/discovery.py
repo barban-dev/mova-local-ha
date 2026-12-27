@@ -16,7 +16,7 @@ import re
 from datetime import datetime, timezone
 
 from . import entities as ent
-from . import hass_ws, mapimg
+from . import hass_ws, mapdata, mapimg, mapvault
 from .provider import Context, RateLimited
 from . import mqtt_codec as m
 from . import say
@@ -113,6 +113,7 @@ class Discovery:
         self.cfg, self.broker, self.robot, self.store, self.extras, self.voices = cfg, broker, robot, store, extras, voices
         self.forward = forward  # saved map (upload /9) and newest live frame (ENTITIES §6)
         self._map = (None, None)  # (saved-map Frame, SavedMap or None built from it)
+        self._map_name = (None, None)  # (/9 stat key, selected map's name) for the camera's map_name attr
         self._cleaning, self._quiet_since, self._seen = False, 0.0, None  # §6.4 map request timing
         self._packs = []  # voice catalogue as of the last configs(): the select's options
         self._resend = False  # republish the select state after an install (EXTRAS §5.2 step 6)
@@ -126,6 +127,8 @@ class Discovery:
         self.commands = self.ctx.commands  # the one rate limiter, shared with provider routes
         self.commands.rooms, self.commands.saved_map_id = self._room_ids, self._select_map_id
         self.commands.segments = self._segment_rooms
+        if self.forward is not None and hasattr(self.forward, "clear_path"):
+            self.commands.clear_path = self.forward.clear_path  # reset the path when a new clean starts
         self._entities = {}  # provider suffix -> component, as of the last provider_configs()
         for p in self.ctx.providers:
             for key in getattr(p, "commands", {}):
@@ -167,6 +170,24 @@ class Discovery:
             log.warning("map image of %d bytes is over the %d byte cap; camera left unavailable", len(new.png), IMAGE_MAX)
         self._map = (frame, new)
         return new
+
+    def _selected_map_name(self):
+        """Name of the selected saved map (or None), cached by the /9 stat key; parsing only on a new /9."""
+        file = self.forward.saved_map_file() if self.forward is not None else None
+        try:
+            st = file.stat()
+            key = (st.st_mtime_ns, st.st_size)
+        except (AttributeError, OSError):
+            return None
+        if self._map_name[0] != key:
+            name = None
+            try:
+                sel = next((m for m in mapdata.saved_maps(file.read_bytes())["maps"] if m["selected"]), None)
+                name = sel["name"] if sel else None
+            except Exception as e:  # robot data: never let a bad /9 stop discovery
+                log.warning("map name not read: %s", type(e).__name__)
+            self._map_name = (key, name)
+        return self._map_name[1]
 
     def _room_ids(self):
         saved = self._map[1]
@@ -411,8 +432,12 @@ class Discovery:
             room = None if name is None else (attributes["room_id"], name)
             segments = mapimg.vacuum_attributes(saved, live, dock, task)
             live_path = self.forward.path if self.forward is not None else None
-            out[f"{base}/camera/map/attributes"] = _json(
-                mapimg.camera_attributes(saved, live, dock, task, live_path))
+            attrs = mapimg.camera_attributes(saved, live, dock, task, live_path)
+            # Backups available for this map, so the app can offer a restore picker.
+            attrs["map_backups"] = mapvault.Vault(self.store).entries(saved.map_id)
+            # Selected map's name (or null): the app needs it to type the `confirm` for restore/delete.
+            attrs["map_name"] = self._selected_map_name()
+            out[f"{base}/camera/map/attributes"] = _json(attrs)
             if len(saved.png) <= IMAGE_MAX:  # the session's sent-dedupe publishes it again only when the bytes change
                 out[f"{base}/camera/map/image"] = saved.png
                 out[f"{base}/avail/map"] = b"online"

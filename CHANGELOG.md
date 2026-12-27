@@ -2,6 +2,10 @@
 
 Earlier versions, from 0.1.6 (public on 5 December 2026), are in the git history.
 
+## 0.4.0
+
+Map editing and extra map data for the mova-local app. New `vacuum.send_command`s — `map_backup`, `restore_map`, `merge_rooms`, `split_room`, `delete_map` — let the app drive these edits (it cannot reach the ingress-only routes, since Home Assistant rejects long-lived tokens on the Supervisor/ingress proxy), with the add-on keeping the `map_destructive` gate, the typed confirmation and the vault auto-backup; every outcome is published to a new `Map Edit Result` sensor the app polls, because `send_command` returns nothing. The camera now exposes `map_backups` (restore picker), `map_name` (restore/delete confirm), carpet and furniture ids, and floor material. The collected cleaning path resets at the start of each clean (room, zone or whole-house), not only through the integration API, so a new run no longer draws over the old path. The floor route falls back to the saved map when there is no live frame.
+
 ## 0.3.20
 
 After a licence switch or rollback, the setup page now reads back the licence the robot runs and says when the robot kept its old one. Some models accept the switch without an error and stay on `ali`, so their real-time video cannot start: the P10 Pro Ultra ([#23](https://github.com/JustAnotherPU/mova-local-ha/issues/23)) and the US X50 ([#2](https://github.com/JustAnotherPU/mova-local-ha/issues/2)). The page used to show the new licence as active anyway.
